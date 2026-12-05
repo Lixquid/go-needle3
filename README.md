@@ -27,6 +27,14 @@ go run ./examples/needle-cgo    # prebuilt engine (linux/windows, x86_64/arm64)
 Both CLIs run the same scripted tool-call demos (weather + smart-home tools)
 and an embedding query. One binary, one embedded `needle3.cact` (33.7 MB).
 
+To turn a set of prompts into a specialized model of your own and compile it in
+the same way:
+
+```sh
+go run ./cmd/needle-train -check prompts.json   # review the dataset (no Python)
+go run ./cmd/needle-train -out model/tuned.cact -gen model/tuned_gen.go -layers 8 prompts.json
+```
+
 ## Usage
 
 ```go
@@ -149,6 +157,61 @@ Worth knowing:
   applies to both.
 - `Run`'s strict refusal of ungrounded calls (Python's `run(strict=…)`) is not
   ported; call `needle.ValidateGrounding` on a turn's arguments yourself.
+
+## Fine-tuning (specialized variants)
+
+The accuracy lever the model's own toolchain offers, kept inside the Go build:
+write down the prompts the deployment actually sees — positives with their
+expected outcomes, negatives with none — train once with `cactus`, and compile
+the resulting archive in where `needle3.cact` used to be.
+
+```sh
+go run ./cmd/needle-train -tools tools.json -out model/tuned.cact \
+    -gen model/tuned_gen.go -pkg model -layers 8 -epochs 30 -eval prompts.json
+```
+
+```json
+{"query": "dim the kitchen to 10",
+ "answers": [{"name": "set_lights",
+              "arguments": {"room": "kitchen", "brightness": 10}}],
+ "reasoning": "'kitchen' -> room; 'to 10' -> brightness"}
+{"query": "what a lovely day", "answers": []}
+```
+
+The `finetune` package owns everything but the two `cactus` steps: the three
+accepted dataset forms, the schema and grounding review that catches a bad
+dataset before minutes of training are wasted (`-check`), the deterministic
+stratified train/hold-out split, the archive inspector, the recipe sidecar, the
+generated embed file, and scoring with the pure engine. `cmd/needle-train`
+wires them into one command, and `-dry-run` prints the `cactus` command lines
+instead of failing — reviewing, splitting and evaluating need no Python at all.
+
+The generated file is the entire integration:
+
+```go
+//go:embed tuned-8.cact
+var Tuned8L []byte                      // → needle.Options.Weights
+var Tuned8LInfo = finetune.Artifact{…}  // dataset, depth, bits, caveats
+```
+
+| | shipped base | `-layers 8` fine-tune |
+|---|---|---|
+| archive | 33.7 MB, mostly CQ2 | 27.4 MB, CQ4 |
+| accuracy | general | the deployment's prompts, and `-eval` says by how much |
+| confidence head | yes | **no** — a local `cactus build` drops it |
+
+Depth is the size knob. `cactus build --layers` slices the 20-layer ladder, so a
+specialized 8-layer archive comes out *below* the base file's size while
+carrying the domain's prompts — smaller and more accurate on the workload that
+matters. `-layers 4,8,20` turns one adapter into a menu, and only the weights
+differ between the choices.
+
+Because the C ABI has no LoRA entry point (`needle_load` takes a `.cact` and
+nothing else), a fine-tune has to arrive merged — which is exactly what `cactus
+build` writes — and `engine/pure` decodes 2-, 3- and 4-bit CQ alike, so the
+wider export loads with no changes on either engine. Data rules, the review
+table, the size math and how to read the eval report are in
+[docs/fine-tuning.md](docs/fine-tuning.md).
 
 ## Platforms
 
